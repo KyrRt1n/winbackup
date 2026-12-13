@@ -1,0 +1,4 @@
+# personal configs: they contain your paths
+*.local.psd1
+/dist/
+TestResults*.xml
