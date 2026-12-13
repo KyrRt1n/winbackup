@@ -1,0 +1,33 @@
+name: Release
+
+# Push a tag like v0.1.0 to publish winbackup-v0.1.0.zip and its .sha256,
+# which install.ps1 downloads and verifies.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package
+        shell: powershell
+        run: |
+          $name = "winbackup-$env:GITHUB_REF_NAME"
+          $stage = "dist\$name"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item winbackup.ps1, install.ps1, README.md, README.ru.md, LICENSE -Destination $stage
+          Copy-Item src, config -Destination $stage -Recurse
+          Compress-Archive -Path $stage -DestinationPath "dist\$name.zip"
+          $hash = (Get-FileHash "dist\$name.zip" -Algorithm SHA256).Hash
+          Set-Content "dist\$name.zip.sha256" "$hash  $name.zip" -Encoding ASCII
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME dist/*.zip dist/*.sha256 --generate-notes
