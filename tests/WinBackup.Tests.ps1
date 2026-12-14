@@ -164,6 +164,67 @@ Describe 'Backup and restore' {
     }
 }
 
+Describe 'Paths for display and input' {
+    It 'shows the home folder as ~' {
+        Format-WbHomePath (Join-Path $env:USERPROFILE 'Documents') | Should Be '~\Documents'
+        Format-WbHomePath 'D:\x' | Should Be 'D:\x'
+    }
+    It 'accepts any slashes and a trailing slash' {
+        ConvertTo-WbCleanPath 'f:/WinBackup010/' | Should Be 'F:\WinBackup010'
+        ConvertTo-WbCleanPath 'F:\WinBackup010\' | Should Be 'F:\WinBackup010'
+        ConvertTo-WbCleanPath '"D:\Backups"' | Should Be 'D:\Backups'
+        ConvertTo-WbCleanPath 'E:\' | Should Be 'E:\'
+    }
+}
+
+Describe 'Settings edits' {
+    $cfgText = @"
+@{
+    Destination = 'D:\Old'
+    Items = @(
+        # a note
+        @{ Name = 'One'; Path = 'C:\one' }
+        # @{ Name = 'Two'; Path = 'C:\two' }
+        @{ Name = 'Multi'; Path = 'C:\multi\*'; Only = @(
+                'a.js',
+                'b.js') }
+    )
+    Registry = @(
+        @{ Name = 'Reg'; Key = 'HKCU\Console' }
+    )
+}
+"@
+    $p = Join-Path $TestDrive 'edit.psd1'
+    BeforeEach { Set-Content -LiteralPath $p -Value $cfgText -Encoding UTF8 }
+
+    It 'lists items with their state, not registry entries' {
+        $items = @(Get-WbConfigItemLines -Path $p)
+        ($items | ForEach-Object { "$($_.Name)=$($_.Enabled)" }) -join ',' | Should Be 'One=True,Two=False,Multi=True'
+    }
+    It 'switches a one-line item off and on' {
+        Set-WbConfigItemEnabled -Path $p -Name 'One' -Enabled $false
+        @((Import-WbConfig $p).Items).Count | Should Be 1
+        Set-WbConfigItemEnabled -Path $p -Name 'One' -Enabled $true
+        @((Import-WbConfig $p).Items).Count | Should Be 2
+    }
+    It 'switches on an item that came commented out' {
+        Set-WbConfigItemEnabled -Path $p -Name 'Two' -Enabled $true
+        ((Import-WbConfig $p).Items | ForEach-Object Name) -join ',' | Should Be 'One,Two,Multi'
+    }
+    It 'switches a multi-line item off and back on intact' {
+        Set-WbConfigItemEnabled -Path $p -Name 'Multi' -Enabled $false
+        ((Import-WbConfig $p).Items | ForEach-Object Name) -join ',' | Should Be 'One'
+        Set-WbConfigItemEnabled -Path $p -Name 'Multi' -Enabled $true
+        $m = (Import-WbConfig $p).Items | Where-Object { $_.Name -eq 'Multi' }
+        $m.Only -join ',' | Should Be 'a.js,b.js'
+    }
+    It 'changes the destination and keeps comments' {
+        Set-WbConfigDestination -Path $p -Destination 'e:/New Backups/' | Should Be 'E:\New Backups'
+        (Import-WbConfig $p).Destination | Should Be 'E:\New Backups'
+        (Get-Content $p -Raw) -match '# a note' | Should Be $true
+    }
+}
+
 Describe 'init' {
     It 'writes a config that loads back' {
         $p = Join-Path $TestDrive 'cfg.psd1'

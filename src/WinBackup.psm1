@@ -4,7 +4,7 @@
 
 Set-StrictMode -Version 2.0
 
-$script:WbVersion = '0.1.0'
+$script:WbVersion = '0.2.0'
 $script:WbLogFile = $null
 $script:ScriptExtensions = '\.(ps1|psm1|bat|cmd|vbs|js|ahk|py|pyw)$'
 
@@ -50,6 +50,22 @@ function ConvertTo-WbTokenPath([string]$Path) {
         }
     }
     $Path
+}
+
+# C:\Users\me\Documents -> ~\Documents, for display only
+function Format-WbHomePath([string]$Path) {
+    $h = $env:USERPROFILE.TrimEnd('\')
+    if ($Path -ieq $h) { return '~' }
+    if ($Path.StartsWith($h + '\', [StringComparison]::OrdinalIgnoreCase)) { return '~' + $Path.Substring($h.Length) }
+    $Path
+}
+
+# D:\Backups\, d:/backups -> D:\Backups
+function ConvertTo-WbCleanPath([string]$Path) {
+    $p = [IO.Path]::GetFullPath((Expand-WbPath $Path.Trim().Trim('"')))
+    if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
+    if ($p -match '^[a-z]:') { $p = $p.Substring(0, 1).ToUpper() + $p.Substring(1) }
+    $p
 }
 
 function Test-WbNameMatch([string]$Name, [string[]]$Patterns) {
@@ -149,6 +165,7 @@ function Resolve-WbEntries {
     param([Parameter(Mandatory)][hashtable]$Config, [string[]]$Only)
     foreach ($it in $Config.Items) {
         if ($Only -and -not (Test-WbNameMatch $it.Name $Only)) { continue }
+        if ($it.ContainsKey('Enabled') -and -not $it['Enabled']) { continue }
         $exclude = @($it['Exclude'] | Where-Object { $_ })
         $excludeFiles = @($it['ExcludeFiles'] | Where-Object { $_ })
         $expanded = Expand-WbPath $it.Path
@@ -603,19 +620,26 @@ function Show-WbPlan {
         $group = if ($e.Kind -ne 'missing' -and $e.Stored -and ($e.Stored -split '\\').Count -gt 1 -and $e.Item -ne '_autostart') { Split-Path $e.Source -Parent } else { $e.Source }
         [pscustomobject]@{ Item = $e.Item; Kind = $e.Kind; Source = $e.Source; Group = $group; Size = $size; Dup = $dup }
     }
-    foreach ($g in @($rows | Group-Object Item, Group)) {
+    # one line per item and source folder, biggest first; already saved and missing ones at the end
+    $lines = foreach ($g in @($rows | Group-Object Item, Group)) {
         $r = @($g.Group)
         $first = $r[0]
-        if ($first.Kind -eq 'missing') { Write-WbLog ("  {0,-22} {1,10}   {2}" -f $first.Item, 'not found', $first.Source) Dim; continue }
         $new = @($r | Where-Object { -not $_.Dup })
+        $all = [long](($r | Measure-Object Size -Sum).Sum)
         $newBytes = [long](($new | Measure-Object Size -Sum).Sum)
-        $total += $newBytes
-        $where = if ($r.Count -gt 1) { "$($first.Group)  ($($r.Count) entries)" } else { $first.Source }
-        if (-not $new.Count) { Write-WbLog ("  {0,-22} {1,10}   {2}  (already saved)" -f $first.Item, (Format-WbSize ([long](($r | Measure-Object Size -Sum).Sum))), $where) Dim }
-        else {
+        $where = if ($r.Count -gt 1) { "$(Format-WbHomePath $first.Group)  ($($r.Count) entries)" } else { Format-WbHomePath $first.Source }
+        if ($first.Kind -eq 'missing') {
+            [pscustomobject]@{ Rank = 2; Size = 0; New = 0; Level = 'Dim'; Text = ("  {0,-22} {1,10}   {2}" -f $first.Item, 'not found', $where) }
+        } elseif (-not $new.Count) {
+            [pscustomobject]@{ Rank = 1; Size = $all; New = 0; Level = 'Dim'; Text = ("  {0,-22} {1,10}   {2}  (already saved)" -f $first.Item, (Format-WbSize $all), $where) }
+        } else {
             $note = if ($new.Count -lt $r.Count) { "  ($($r.Count - $new.Count) already saved)" } else { '' }
-            Write-WbLog ("  {0,-22} {1,10}   {2}{3}" -f $first.Item, (Format-WbSize $newBytes), $where, $note)
+            [pscustomobject]@{ Rank = 0; Size = $newBytes; New = $newBytes; Level = 'Info'; Text = ("  {0,-22} {1,10}   {2}{3}" -f $first.Item, (Format-WbSize $newBytes), $where, $note) }
         }
+    }
+    foreach ($l in @($lines | Sort-Object Rank, @{ Expression = 'Size'; Descending = $true })) {
+        $total += $l.New
+        Write-WbLog $l.Text $l.Level
     }
     foreach ($r in $(if ($Only) { @() } else { $Config.Registry })) {
         $exists = Test-Path -LiteralPath ('Registry::' + $r.Key)
@@ -624,7 +648,7 @@ function Show-WbPlan {
     Write-WbLog "`nAbout $(Format-WbSize $total) to copy (less on repeat runs: only changes are copied)." Ok
     if ($Config.GitRoots) {
         $git = @(Get-WbGitReport -Roots $Config.GitRoots)
-        foreach ($g in $git) { Write-WbLog ("  git: {0}: {1} uncommitted, {2} unpushed" -f $g.Repo, $g.Uncommitted, $g.Unpushed) Warn }
+        foreach ($g in $git) { Write-WbLog ("  git: {0}: {1} uncommitted, {2} unpushed" -f (Format-WbHomePath $g.Repo), $g.Uncommitted, $g.Unpushed) Warn }
     }
 }
 
@@ -742,6 +766,7 @@ function New-WbConfigFile {
         [switch]$Force
     )
     if ((Test-Path -LiteralPath $Path) -and -not $Force) { throw "$Path already exists. Use -Force to overwrite." }
+    $Destination = ConvertTo-WbCleanPath $Destination
     $catalog = Import-PowerShellDataFile -LiteralPath $CatalogPath
     $itemKeys = 'Name', 'Path', 'Only', 'Exclude', 'ExcludeFiles'
     $sb = New-Object System.Text.StringBuilder
@@ -792,8 +817,69 @@ function New-WbConfigFile {
     $Path
 }
 
+# Fixed drive other than the system one with the most free space, so a reinstall cannot wipe the backup.
+function Get-WbDefaultDestination {
+    $sys = $env:SystemDrive.TrimEnd('\')
+    $drive = Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue |
+        Where-Object { $_.DeviceID -ne $sys } | Sort-Object FreeSpace -Descending | Select-Object -First 1
+    $root = if ($drive) { $drive.DeviceID } else { $sys }
+    "$root\WinBackup"
+}
+
+# ---- settings screen: read and change a config file in place, keeping its comments
+
+# Items in the Items = @( ... ) block, including commented-out ones. An item may span several lines.
+function Get-WbConfigItemLines {
+    param([Parameter(Mandatory)][string]$Path)
+    $lines = [IO.File]::ReadAllLines($Path)
+    $inItems = $false
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $t = $lines[$i]
+        if (-not $inItems) { if ($t -match '^\s*Items\s*=\s*@\(') { $inItems = $true }; continue }
+        if ($t -match '^\s*\)\s*$') { break }
+        $m = [regex]::Match($t, "^(\s*)(#\s*)?@\{\s*Name\s*=\s*'([^']+)'.*Path\s*=\s*'([^']*)'")
+        if (-not $m.Success) { continue }
+        # find the line that closes this item
+        $depth = 0; $end = $i
+        for ($j = $i; $j -lt $lines.Count; $j++) {
+            $code = $lines[$j] -replace "'[^']*'", ''
+            $depth += ([regex]::Matches($code, '\{')).Count - ([regex]::Matches($code, '\}')).Count
+            if ($depth -le 0) { $end = $j; break }
+        }
+        [pscustomobject]@{ Name = $m.Groups[3].Value; Path = $m.Groups[4].Value; Enabled = -not $m.Groups[2].Success; Start = $i; End = $end }
+        $i = $end
+    }
+}
+
+function Set-WbConfigItemEnabled {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name, [bool]$Enabled)
+    $item = Get-WbConfigItemLines -Path $Path | Where-Object Name -eq $Name | Select-Object -First 1
+    if (-not $item) { throw "No item '$Name' in $Path" }
+    if ($item.Enabled -eq $Enabled) { return }
+    $lines = [IO.File]::ReadAllLines($Path)
+    for ($k = $item.Start; $k -le $item.End; $k++) {
+        if ($Enabled) { $lines[$k] = $lines[$k] -replace '^(\s*)#\s?', '$1' }
+        else { $lines[$k] = $lines[$k] -replace '^(\s*)', '$1# ' }
+    }
+    [IO.File]::WriteAllLines($Path, $lines, (New-Object Text.UTF8Encoding $true))
+    [void](Import-WbConfig -Path $Path)
+}
+
+function Set-WbConfigDestination {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Destination)
+    $clean = ConvertTo-WbCleanPath $Destination
+    $text = [IO.File]::ReadAllText($Path)
+    $rx = New-Object regex "(?m)^(\s*Destination\s*=\s*)'[^']*'"
+    if (-not $rx.IsMatch($text)) { throw "No Destination line in $Path" }
+    $text = $rx.Replace($text, { param($m) $m.Groups[1].Value + "'" + $clean.Replace("'", "''") + "'" }, 1)
+    [IO.File]::WriteAllText($Path, $text, (New-Object Text.UTF8Encoding $true))
+    [void](Import-WbConfig -Path $Path)
+    $clean
+}
+
 function Get-WbVersion { $script:WbVersion }
 
 Export-ModuleMember -Function Import-WbConfig, Initialize-WbConfig, Resolve-WbEntries, Invoke-WbBackup, Show-WbPlan, Invoke-WbRestore,
-    New-WbConfigFile, Get-WbVersion, ConvertTo-WbTokenPath, Expand-WbPath, Get-WbDupKey, New-WbDupIndex, Get-WbFileList, Get-WbGitReport
+    New-WbConfigFile, Get-WbVersion, ConvertTo-WbTokenPath, Expand-WbPath, Get-WbDupKey, New-WbDupIndex, Get-WbFileList, Get-WbGitReport,
+    Format-WbHomePath, ConvertTo-WbCleanPath, Get-WbDefaultDestination, Get-WbConfigItemLines, Set-WbConfigItemEnabled, Set-WbConfigDestination
 

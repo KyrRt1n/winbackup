@@ -18,6 +18,9 @@ irm https://raw.githubusercontent.com/KyrRt1n/winbackup/main/install.ps1 | iex
 This downloads the latest release to `%LOCALAPPDATA%\WinBackup`, checks the SHA256 and opens menu
 Or clone the repo and run `.\winbackup.ps1` yourself
 
+On the first run it makes a config from the apps it finds and puts backups on the non-system drive
+with the most free space. Change both in the menu under Settings.
+
 ```powershell
 .\winbackup.ps1 init -Destination D:\Backups\PC   # writes a config with apps it found on this PC
 .\winbackup.ps1 plan                              # what will be copied and how big

@@ -16,6 +16,9 @@ irm https://raw.githubusercontent.com/KyrRt1n/winbackup/main/install.ps1 | iex
 Скачает последний релиз в `%LOCALAPPDATA%\WinBackup`, проверит SHA256 и откроет меню.
 Можно и просто склонировать репо и запустить `.\winbackup.ps1`.
 
+При первом запуске он сам создаёт конфиг из найденных программ и кладёт бэкапы на несистемный
+диск, где больше всего свободного места. И то и другое меняется в меню, в Settings.
+
 ```powershell
 .\winbackup.ps1 init -Destination D:\Backups\PC   # создаст конфиг из программ, найденных на ПК
 .\winbackup.ps1 plan                              # что будет скопировано и сколько это весит
